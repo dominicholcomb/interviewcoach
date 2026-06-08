@@ -80,7 +80,7 @@ class BenchmarkCallback(BaseCallbackHandler):
             return
         elapsed = time.monotonic() - st["t0"]
         pt, ct = _usage_from_response(response)
-        role = self.role_for(st["model"])
+        role = _role_for_node(st["node"], st["model"], self.role_for)
         rec = {
             "turn_index": self.current_turn(),
             "role": role,
@@ -98,11 +98,11 @@ class BenchmarkCallback(BaseCallbackHandler):
         # Roll into the per-turn tally the runner reads for its turn record.
         self.tally["prompt_tokens"] += pt
         self.tally["completion_tokens"] += ct
-        if st["node"] == "agent" or role == "orchestrator":
+        if role == "orchestrator":
             self.tally["n_agent_steps"] += 1
-        # First orchestrator prompt of the turn approximates the entering context.
-        if role == "orchestrator" and "context_tokens_at_turn_start" not in self.tally:
-            self.tally["context_tokens_at_turn_start"] = pt
+            # First orchestrator prompt of the turn approximates the entering context.
+            if "context_tokens_at_turn_start" not in self.tally:
+                self.tally["context_tokens_at_turn_start"] = pt
 
     def on_llm_error(self, error, *, run_id, **kw):
         self._llm.pop(run_id, None)
@@ -125,6 +125,21 @@ class BenchmarkCallback(BaseCallbackHandler):
 
     def on_tool_error(self, error, *, run_id, **kw):
         self._tool.pop(run_id, None)
+
+
+def _role_for_node(node, model, role_for):
+    """Decide the logical role of an LLM call.
+
+    Node is the reliable signal: the orchestrator runs in the "agent" node, while the
+    evaluator swarm runs inside the evaluate_answer tool (the "tools" node). When both
+    roles share one model id this is the only way to tell them apart. If node is
+    missing (some backends omit it), fall back to the model-id mapping.
+    """
+    if node == "agent":
+        return "orchestrator"
+    if node == "tools":
+        return "evaluator"
+    return role_for(model)
 
 
 # Tool name to category, so the analysis can isolate retrieval latency.

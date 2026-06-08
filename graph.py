@@ -61,9 +61,10 @@ def _system_prompt(state: InterviewState) -> str:
         "You run the session yourself with tools — the candidate does NOT control the flow.\n\n"
 
         "Run EACH question as a loop:\n"
-        "  1. POSE: call `start_question(index)` to set the question (for coding, also call "
-        "`get_problem` with its slug for the authoritative statement and constraints). Greet "
-        "briefly the first time, otherwise transition, then ask it.\n"
+        "  1. POSE: call `start_question(index)` to set the question. For CODING questions you "
+        "MUST then call `get_problem` with the question's slug to fetch the authoritative "
+        "statement and constraints before asking — always ground coding questions this way, "
+        "every time. Greet briefly the first time, otherwise transition, then ask it.\n"
         "  2. DISCUSS: let the candidate answer. Probe with AT MOST one or two focused follow-ups, "
         "and only if something is unclear or incomplete — if the first answer is already solid and "
         "complete, skip straight to step 3. Don't over-probe; keep the interview moving. When the "

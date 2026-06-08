@@ -53,12 +53,17 @@ def get_chat_model(role: str):
 
     if spec.kind == "openai":  # vLLM, OpenAI-compatible
         from langchain_openai import ChatOpenAI
+        # streaming=True so the benchmark callback's on_llm_new_token fires and we
+        # can measure TTFT (prefill proxy). stream_usage=True keeps token counts
+        # flowing in streaming mode, where they're otherwise dropped.
         return ChatOpenAI(
             model=spec.model,
             base_url=spec.endpoint,
             api_key=spec.api_key,
             max_tokens=spec.max_tokens,
             temperature=0,
+            streaming=True,
+            stream_usage=True,
         )
 
     # mock

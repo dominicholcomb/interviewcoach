@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import os
 import time
+import warnings
 from pathlib import Path
 
 import yaml
@@ -26,6 +27,11 @@ import yaml
 import config
 from benchmark.callbacks import BenchmarkCallback
 from benchmark.trace import TraceWriter
+
+# The checkpointer serializes the evaluators' structured-output objects, which emits
+# a noisy-but-harmless Pydantic warning about the `parsed` field. Silence just that
+# one message so the progress output stays readable.
+warnings.filterwarnings("ignore", message="Pydantic serializer warnings")
 
 # Each scenario starts with this hidden control turn (mirrors app.py) to make the
 # orchestrator pose the first question.
@@ -44,6 +50,61 @@ def _role_for(orch_model: str, eval_model: str):
             return "evaluator"
         return "orchestrator"
     return role_for
+
+
+# The coding-grounding MCP tools the agent may call (all auth-free), same set as app.py.
+_LEETCODE_TOOLS = {"get_problem", "list_problem_solutions", "get_problem_solution",
+                   "search_problems"}
+
+
+async def _bench_retrieval(tools, scenario, writer, cb):
+    """Time a direct get_problem fetch for each coding question and emit mcp records.
+
+    Agent-independent: we call the MCP tool ourselves so retrieval latency is always
+    measured (the orchestrator doesn't reliably choose to retrieve). Reported as a
+    microbenchmark in the writeup, distinct from agent-driven tool calls.
+    """
+    from questions import BANKS
+    get_problem = next((t for t in tools if t.name == "get_problem"), None)
+    if get_problem is None:
+        return
+    slugs = [q["id"] for q in BANKS.get(scenario["modality"], [])]
+    print(f"[runner] retrieval microbenchmark: {len(slugs)} get_problem fetches")
+    for slug in slugs:
+        t0 = time.monotonic()
+        ok = True
+        try:
+            await get_problem.ainvoke({"titleSlug": slug})
+        except Exception as e:
+            ok = False
+            print(f"    get_problem({slug}) failed: {type(e).__name__}")
+        elapsed = round(time.monotonic() - t0, 4)
+        writer.tool_call(turn_index=-1, tool="get_problem", kind="mcp", elapsed=elapsed)
+        print(f"    get_problem({slug}): {elapsed:.2f}s{'' if ok else ' (failed)'}")
+
+
+async def _load_mcp_tools():
+    """Load the LeetCode MCP tools so coding rounds exercise real retrieval.
+
+    Mirrors app.py. Returns [] (degrading gracefully) if Node/MCP is unavailable, in
+    which case the coding round runs without retrieval and retrieval_s will be 0.
+    """
+    if config.PROVIDER == "mock":
+        return []
+    try:
+        from langchain_mcp_adapters.client import MultiServerMCPClient
+        client = MultiServerMCPClient({"leetcode": {
+            "transport": "stdio", "command": "npx",
+            "args": ["-y", "@jinzcdev/leetcode-mcp-server", "--site", "global"],
+        }})
+        tools = await asyncio.wait_for(client.get_tools(), timeout=120)
+        loaded = [t for t in tools if t.name in _LEETCODE_TOOLS]
+        print(f"[runner] LeetCode MCP: loaded {len(loaded)} tools")
+        return loaded
+    except Exception as e:
+        print(f"[runner] LeetCode MCP unavailable ({type(e).__name__}); coding round "
+              "runs without retrieval grounding")
+        return []
 
 
 async def run_scenario(scenario_path, out_path=None, eval_mode="parallel"):
@@ -73,7 +134,8 @@ async def run_scenario(scenario_path, out_path=None, eval_mode="parallel"):
     # The swarm reads this env var to pick parallel vs sequential dispatch.
     os.environ["BENCH_EVAL_MODE"] = eval_mode
 
-    graph = build_graph()
+    extra_tools = await _load_mcp_tools() if modality == "coding" else []
+    graph = build_graph(extra_tools)
     cfg = {"configurable": {"thread_id": run_id}, "callbacks": [cb]}
 
     writer.run_meta(
@@ -84,26 +146,38 @@ async def run_scenario(scenario_path, out_path=None, eval_mode="parallel"):
         started_at=ts, git_sha=_git_sha(), notes=scenario.get("notes", ""),
     )
 
+    # Retrieval microbenchmark: time a direct get_problem fetch per coding question.
+    # The agent doesn't reliably choose to retrieve, so we measure the MCP fetch
+    # latency directly (and honestly report it as a microbenchmark, not agent-driven).
+    if modality == "coding" and extra_tools:
+        await _bench_retrieval(extra_tools, scenario, writer, cb)
+
+    n_total = 1 + len(turns_script)
+    print(f"[runner] {run_id}: {n_total} turns, modality={modality}, "
+          f"eval_mode={eval_mode}")
+    wall0 = time.monotonic()
+
     # Turn 0 is the kickoff (pose the first question) with the full initial state.
     first_state = {
         "messages": [("user", _KICKOFF)],
         "role": role, "company": company, "modality": modality,
         "question_index": -1, "asked": [], "coverage": {}, "ended": False,
     }
-    await _drive_turn(graph, cfg, first_state, writer, cb, turn_box)
+    await _drive_turn(graph, cfg, first_state, writer, cb, turn_box, n_total=n_total)
 
     # Then one turn per scripted candidate message.
     for msg in turns_script:
         await _drive_turn(graph, cfg, {"messages": [("user", msg)]},
-                          writer, cb, turn_box, candidate_chars=len(msg))
+                          writer, cb, turn_box, candidate_chars=len(msg), n_total=n_total)
 
     writer.close()
-    print(f"[runner] wrote {out_path}  ({turn_box['i']} turns, provider={config.PROVIDER})")
+    print(f"[runner] done: {out_path}  ({turn_box['i']} turns, "
+          f"{time.monotonic() - wall0:.1f}s total)")
     return str(out_path)
 
 
 async def _drive_turn(graph, cfg, state_update, writer, cb, turn_box,
-                      candidate_chars=len(_KICKOFF)):
+                      candidate_chars=len(_KICKOFF), n_total=0):
     """Run one graph invocation, stream events, write a turn rollup."""
     cb.reset_turn()
     swarm_events = []          # 'done' events, one per evaluator
@@ -112,6 +186,8 @@ async def _drive_turn(graph, cfg, state_update, writer, cb, turn_box,
     tools_called = []
     n_agent_steps = 0
 
+    ti = turn_box["i"]
+    print(f"  turn {ti + 1}/{n_total} ...", flush=True)
     t0 = time.monotonic()
     async for mode, payload in graph.astream(
         state_update, config=cfg, stream_mode=["updates", "custom"]
@@ -120,6 +196,7 @@ async def _drive_turn(graph, cfg, state_update, writer, cb, turn_box,
             phase = payload.get("phase")
             if phase == "start":
                 swarm_dims = payload.get("dimensions", [])
+                print(f"    swarm: dispatching {len(swarm_dims)} evaluators", flush=True)
             elif phase == "done":
                 swarm_events.append(payload)
             elif phase == "complete":
@@ -129,7 +206,9 @@ async def _drive_turn(graph, cfg, state_update, writer, cb, turn_box,
             if agent_up is not None:
                 for m in _msgs(agent_up):
                     tcs = getattr(m, "tool_calls", None) or []
-                    tools_called.extend(tc["name"] for tc in tcs)
+                    for tc in tcs:
+                        tools_called.append(tc["name"])
+                        print(f"    tool: {tc['name']}", flush=True)
                     if getattr(m, "content", None) or tcs:
                         n_agent_steps += 1
     e2e = time.monotonic() - t0
@@ -163,6 +242,9 @@ async def _drive_turn(graph, cfg, state_update, writer, cb, turn_box,
         completion_tokens=cb.tally.get("completion_tokens", 0),
         context_tokens_at_turn_start=cb.tally.get("context_tokens_at_turn_start", 0),
     )
+    swarm_note = f", swarm {swarm_total:.1f}s" if swarm_total else ""
+    print(f"    turn {ti + 1} done: {e2e:.1f}s, {len(tools_called)} tool calls, "
+          f"{cb.tally.get('prompt_tokens', 0)} prompt tok{swarm_note}", flush=True)
     turn_box["i"] += 1
 
 
