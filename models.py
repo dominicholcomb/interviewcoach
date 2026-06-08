@@ -16,6 +16,17 @@ from functools import lru_cache
 import config
 
 
+def structured_method(role: str) -> str | None:
+    """Return the `method=` to pass to `.with_structured_output(...)`, per backend.
+
+    vllm uses "json_schema" (guided decoding), which is more reliable than
+    function-calling-based structured output and avoids depending on the tool-call
+    parser. bedrock and mock use the LangChain default (None). If a served model
+    rejects json_schema, fall back to "json_mode".
+    """
+    return "json_schema" if config.PROVIDER == "vllm" else None
+
+
 def _endless_mock(role: str):
     """An infinite stream of canned AIMessages so the mock survives many turns."""
     from langchain_core.messages import AIMessage

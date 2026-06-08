@@ -1,0 +1,32 @@
+# Coding round scenario — exercises the LeetCode-MCP retrieval path + context growth.
+# The runner injects each `turns` string as a candidate message, in order. Turn 0
+# (the hidden kickoff) is added automatically. Answers are written to be "solid but
+# probe-able" so the orchestrator runs a follow-up before evaluating.
+modality: coding
+role: Backend Engineer
+company: Netflix
+notes: >
+  Two questions (Two Sum -> Merge Intervals). Tests the coding-round hypothesis:
+  MCP retrieval latency + orchestrator context growth across turns.
+turns:
+  # --- Question 1: Two Sum ---
+  - >
+    I'd use a hash map. Iterate once over nums; for each value v at index i, check
+    if target - v is already in the map. If so, return [map[target-v], i]; otherwise
+    store v -> i. That's O(n) time and O(n) space, single pass.
+  - >
+    Edge cases: empty or single-element array returns nothing (problem guarantees a
+    solution though). Duplicates are fine because I check the complement before
+    inserting the current element, so I never reuse the same index. Negative numbers
+    and zero work since it's just key lookups.
+  - "I'm confident in that. Ready for the next one."
+  # --- Question 2: Merge Intervals ---
+  - >
+    Sort the intervals by start time, then sweep: keep the last merged interval; if
+    the current start is <= last end, extend last end to max(last end, current end),
+    else push current as a new interval. O(n log n) for the sort, O(n) sweep.
+  - >
+    The sort dominates at O(n log n) time; output is O(n). The key correctness point
+    is sorting by start so any overlap is always with the most recent merged
+    interval — no need to look further back.
+  - "That's my answer, I think it's complete."

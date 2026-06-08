@@ -4,3 +4,7 @@ __pycache__/
 .venv/
 venv/
 .streamlit/secrets.toml
+.claude/
+benchmark/figures/
+# Keep synthetic example traces out of git; real runs are regenerated on the VM.
+benchmark/results/*synthetic*.jsonl

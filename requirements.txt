@@ -8,3 +8,5 @@ ddgs>=9.0                    # DuckDuckGo backend (renamed from duckduckgo-searc
 langchain-mcp-adapters>=0.2  # load LeetCode MCP server tools (coding grounding)
 python-dotenv>=1.0
 watchdog>=4.0                # faster Streamlit hot-reload during development
+pyyaml>=6.0                  # benchmark scenario files
+matplotlib>=3.8             # benchmark analysis plots

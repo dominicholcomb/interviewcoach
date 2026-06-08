@@ -38,26 +38,37 @@ Notes:
 ## Where things live
 
 - `config.py` — single provider switch (`bedrock` | `vllm` | `mock`) + per-role models.
-- `models.py` — `get_chat_model(role)`, the provider-neutral LangChain model factory.
+- `models.py` — `get_chat_model(role)`, the provider-neutral LangChain model factory;
+  `structured_method(role)` picks how structured output is coerced per backend.
 - `graph.py` — the LangGraph ReAct interview agent (state, agent/tools nodes, checkpointer).
 - `tools.py` — the agent's tools (flow, web search, LeetCode MCP wiring, the `evaluate_answer` swarm trigger).
 - `evaluators.py` — the parallel evaluator swarm (per-dimension structured scoring).
 - `questions.py` — fixed coding + system-design question banks.
 - `app.py` — Streamlit front-end (setup screen + interview) that drives the agent.
+- `validate_vllm.py` — M1 gate: proves the served model can do tool-calling + structured output.
+- `benchmark/` — the systems-characterization harness (headless runner, callbacks,
+  analysis/plots). See [benchmark/README.md](benchmark/README.md) and
+  [benchmark/CONTRACT.md](benchmark/CONTRACT.md).
+- `infra/` — GCP scripts to serve vLLM. **TPU** (primary, credit-covered):
+  [infra/SETUP_TPU.md](infra/SETUP_TPU.md). **GPU** (fallback): [infra/SETUP.md](infra/SETUP.md).
 
 ## Build status
 
 - [x] Step 1 — backend smoke test (Streamlit chat → orchestrator model)
 - [x] Step 2a — LangGraph orchestrator plumbing (graph + checkpointer + streaming)
 - [x] Step 2b — setup screen (role/company/modality) + structured interview + question banks
-- [x] Step 3a — agent-driven flow: ReAct agent + flow/competency tools (no external deps)
+- [x] Step 3a — agent-driven flow: ReAct agent + flow/competency tools
 - [x] Step 3b — DuckDuckGo web search tool (system design grounding)
 - [x] Step 3c — LeetCode MCP grounding (coding) + async event-loop bridge
-- [x] Step 4 — parallel evaluator swarm (4 Haiku sub-agents) via `evaluate_answer` tool
-- [ ] Step 5 — router refinements + richer feedback synthesis
-- [ ] Step 7 — swap to vLLM on TPU + benchmark hooks
-- [ ] Step 3 — question banks + tools (LeetCode MCP, web search)
-- [ ] Step 4 — evaluator → 4-way parallel swarm
-- [ ] Step 5 — router + feedback synthesis
-- [ ] Step 6 — competency to-do tracker + full session flow
-- [ ] Step 7 — swap to vLLM on TPU + benchmark hooks
+- [x] Step 4 — parallel evaluator swarm (4 sub-agents) via `evaluate_answer` tool
+- [x] Step 5 — competency coverage tracking + closing feedback synthesis
+- [x] Step 6 — GCP vLLM infra scripts (`infra/`) + backend-aware structured output
+- [x] Step 7 — benchmark harness (`benchmark/`): headless runner, trace schema, analysis/plots
+- [x] Step 8 — Cloud TPU serving path (`infra/*_tpu.sh`, `SETUP_TPU.md`); GPU kept as fallback
+- [ ] Step 9 — bring up TPU vLLM (Qwen3-14B on v5litepod-4), pass `validate_vllm.py`, collect real traces
+- [ ] Step 10 — workshop paper writeup (`paper/`) with measured results
+
+> **Backend target:** Cloud **TPU** (the GCP credit is TPU-scoped). Serving is
+> Qwen3-14B on a v5litepod-4 via vLLM (4-chip serving quota). Tool-calling and
+> structured output are unvalidated on the vLLM TPU backend, so `validate_vllm.py`
+> is the gate; GPU is the fallback.

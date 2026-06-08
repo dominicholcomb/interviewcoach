@@ -1,0 +1,44 @@
+# System-design round scenario — exercises the orchestrator-synthesis path.
+# No MCP retrieval; the bottleneck should shift to orchestrator forward-pass
+# latency as it synthesizes four detailed evaluator outputs per question.
+modality: system design
+role: Backend Engineer
+company: Netflix
+notes: >
+  Two questions (URL Shortener -> Rate Limiter). Tests the system-design hypothesis:
+  orchestrator large-model inference dominates; little/no retrieval.
+turns:
+  # --- Question 1: URL Shortener ---
+  - >
+    API: POST /shorten takes a long URL, returns a short code; GET /{code} 302-
+    redirects. Key generation: a base62 encoding of an auto-increment counter (or a
+    distributed ID like Snowflake) gives 7 chars for ~3.5T URLs and avoids collisions
+    by construction, so I don't need collision retries. Store code -> URL in a KV
+    store (DynamoDB/Cassandra) partitioned by code.
+  - >
+    Reads dominate writes maybe 100:1, so I'd put the mapping behind a cache (Redis)
+    and a CDN for the redirect. Writes go to the KV store; the counter is the one
+    shared-state bottleneck, so I'd hand out ID ranges per app server to avoid a hot
+    counter. 301 vs 302 matters: 302 keeps requests flowing through us for analytics.
+  - >
+    Failure modes: cache miss falls through to the store; store is replicated multi-
+    AZ. The ID allocator is the risk — I'd persist allocated ranges so a restart
+    doesn't reissue IDs. Trade-off is counter-based (compact, sequential, leaks
+    volume) vs random/hash (opaque but needs collision checks).
+  - "I think that covers it — ready to move on."
+  # --- Question 2: Rate Limiter ---
+  - >
+    I'd use a token-bucket per client key at the API gateway: each key has a bucket
+    that refills at the limit rate; a request consumes a token or is rejected with
+    429. Token bucket allows bursts up to bucket size, which sliding-window-log
+    doesn't, and it's O(1) memory per key vs the log's O(requests).
+  - >
+    State lives in Redis so the limit is enforced consistently across the gateway
+    fleet — INCR with an expiry, or a Lua script for atomic check-and-decrement to
+    avoid races. Per-node local limiting is faster but lets the global rate drift to
+    N x limit, so for a hard limit I accept the Redis round-trip.
+  - >
+    Failure mode: if Redis is down I fail open (allow) for availability, or fail
+    closed for protection — that's a product call. Trade-off is accuracy vs latency:
+    a local token bucket synced periodically to Redis bounds both.
+  - "That's my full answer."

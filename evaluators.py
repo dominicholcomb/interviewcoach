@@ -8,12 +8,13 @@ asyncio.gather; 4c synthesizes them.
 Each call is timed so we can surface (and later profile) the parallel dispatch.
 """
 import asyncio
+import os
 import time
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from models import get_chat_model
+from models import get_chat_model, structured_method
 
 
 class DimensionAssessment(BaseModel):
@@ -61,7 +62,13 @@ def _messages(dimension, rubric, question, answer, role, company, modality):
 
 async def evaluate_dimension(dimension, rubric, question, answer, role, company, modality) -> dict:
     """Run one evaluator. Returns {dimension, assessment|None, error|None, elapsed}."""
-    model = get_chat_model("evaluator").with_structured_output(DimensionAssessment)
+    # Structured output method depends on the backend (see models.structured_method).
+    base = get_chat_model("evaluator")
+    method = structured_method("evaluator")
+    model = (
+        base.with_structured_output(DimensionAssessment, method=method) if method
+        else base.with_structured_output(DimensionAssessment)
+    )
     t0 = time.monotonic()
     try:
         assessment = await model.ainvoke(
@@ -106,7 +113,12 @@ async def evaluate_swarm(question, answer, role, company, modality, writer=None)
             })
         return r
 
-    results = await asyncio.gather(*(one(name, rubric) for name, rubric in dims))
+    # A/B knob (benchmark): BENCH_EVAL_MODE=sequential awaits evaluators one at a
+    # time to measure the parallel-dispatch speedup. Default is parallel (gather).
+    if os.getenv("BENCH_EVAL_MODE") == "sequential":
+        results = [await one(name, rubric) for name, rubric in dims]
+    else:
+        results = await asyncio.gather(*(one(name, rubric) for name, rubric in dims))
     total = time.monotonic() - t0
     if writer:
         writer({"phase": "complete", "total": total})
