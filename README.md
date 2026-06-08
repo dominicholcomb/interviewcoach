@@ -51,6 +51,8 @@ Notes:
   [benchmark/CONTRACT.md](benchmark/CONTRACT.md).
 - `infra/` — GCP scripts to serve vLLM. **TPU** (primary, credit-covered):
   [infra/SETUP_TPU.md](infra/SETUP_TPU.md). **GPU** (fallback): [infra/SETUP.md](infra/SETUP.md).
+- `paper/paper.md` — the workshop writeup with measured results.
+- [REPRODUCE.md](REPRODUCE.md) — end-to-end steps to recreate the paper's results.
 
 ## Build status
 

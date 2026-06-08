@@ -50,6 +50,12 @@ python -m benchmark.runner benchmark/scenarios/coding_two_sum.yaml --eval-mode s
 python -m benchmark.analysis --indir benchmark/results --outdir benchmark/figures
 ```
 
+Coding runs begin with a **retrieval microbenchmark**: they time a direct
+`get_problem` MCP fetch per question and emit `mcp` tool_call records. This is
+intentional. The orchestrator does not reliably choose to call the optional tool, so
+retrieval latency is measured directly rather than left to the agent. See
+[../REPRODUCE.md](../REPRODUCE.md) for the full end-to-end procedure.
+
 ## What each figure shows
 
 - **fig_latency_breakdown** — per-modality e2e split (orchestrator vs retrieval vs
