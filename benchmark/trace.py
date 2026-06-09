@@ -8,6 +8,51 @@ import threading
 
 SCHEMA_VERSION = 1
 
+# vLLM Prometheus metric names we care about for the paper.
+_METRICS_OF_INTEREST = {
+    "vllm:gpu_cache_usage_perc",          # KV-cache utilization %
+    "vllm:prefix_cache_hit_rate",         # prefix cache hit rate (0-1)
+    "vllm:generation_tokens_total",       # cumulative tokens generated
+    "vllm:prompt_tokens_total",           # cumulative prompt tokens processed
+    "vllm:time_to_first_token_seconds_sum",   # TTFT sum (divide by count for mean)
+    "vllm:time_to_first_token_seconds_count",
+    "vllm:e2e_request_latency_seconds_sum",
+    "vllm:e2e_request_latency_seconds_count",
+    "vllm:num_requests_running",
+    "vllm:num_requests_waiting",
+}
+
+
+def _parse_metrics(raw: str) -> dict:
+    """Extract scalar values from Prometheus text format.
+
+    Only pulls the metrics we care about. Ignores histograms (bucket lines) and
+    labels other than model_name — we only serve one model per server.
+    """
+    out = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        # Match lines like: metric_name{labels} value
+        # or: metric_name value
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        raw_name = parts[0]
+        # Strip label block to get the base metric name
+        base = raw_name.split("{")[0]
+        if base not in _METRICS_OF_INTEREST:
+            continue
+        # Skip histogram bucket lines
+        if "_bucket" in base or "_created" in base:
+            continue
+        try:
+            out[base] = float(parts[-1])
+        except ValueError:
+            pass
+    return out
+
 
 class TraceWriter:
     """Writes typed JSON records, one per line, to a run's trace file.
@@ -49,6 +94,16 @@ class TraceWriter:
 
     def swarm(self, **fields) -> None:
         self.write({"type": "swarm", **fields})
+
+    def vllm_metrics(self, when: str, raw: str) -> None:
+        """Snapshot of the vLLM /metrics Prometheus endpoint.
+
+        `when` is "before" or "after" the run. `raw` is the full text response.
+        Key scalar metrics are parsed out so the analysis can read them without
+        a Prometheus library.
+        """
+        self.write({"type": "vllm_metrics", "when": when,
+                    "parsed": _parse_metrics(raw), "raw": raw})
 
     def close(self) -> None:
         with self._lock:

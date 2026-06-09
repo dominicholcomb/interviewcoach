@@ -6,5 +6,6 @@ venv/
 .streamlit/secrets.toml
 .claude/
 benchmark/figures/
+benchmark/results/*.json
 # Keep synthetic example traces out of git; real runs are regenerated on the VM.
 benchmark/results/*synthetic*.jsonl

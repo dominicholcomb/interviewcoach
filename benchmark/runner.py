@@ -19,6 +19,8 @@ import argparse
 import asyncio
 import os
 import time
+import urllib.request
+import urllib.error
 import warnings
 from pathlib import Path
 
@@ -27,6 +29,26 @@ import yaml
 import config
 from benchmark.callbacks import BenchmarkCallback
 from benchmark.trace import TraceWriter
+
+
+def _fetch_vllm_metrics() -> str | None:
+    """Fetch the raw Prometheus metrics from the vLLM server.
+
+    Returns the text body, or None if unavailable (mock provider, network error).
+    Uses the base URL from config so it works for both GPU and TPU setups.
+    """
+    if config.PROVIDER == "mock":
+        return None
+    base = (config.VLLM_BASE_URL or "").rstrip("/v1").rstrip("/")
+    if not base:
+        return None
+    url = f"{base}/metrics"
+    try:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            return resp.read().decode("utf-8")
+    except Exception as e:
+        print(f"[runner] /metrics unavailable ({type(e).__name__}): {url}")
+        return None
 
 # The checkpointer serializes the evaluators' structured-output objects, which emits
 # a noisy-but-harmless Pydantic warning about the `parsed` field. Silence just that
@@ -146,6 +168,13 @@ async def run_scenario(scenario_path, out_path=None, eval_mode="parallel"):
         started_at=ts, git_sha=_git_sha(), notes=scenario.get("notes", ""),
     )
 
+    # Snapshot vLLM /metrics before the run — captures the baseline engine state
+    # (cache hit rate, tokens processed so far, queue depth).
+    metrics_before = _fetch_vllm_metrics()
+    if metrics_before:
+        writer.vllm_metrics("before", metrics_before)
+        print("[runner] vLLM /metrics snapshot: before")
+
     # Retrieval microbenchmark: time a direct get_problem fetch per coding question.
     # The agent doesn't reliably choose to retrieve, so we measure the MCP fetch
     # latency directly (and honestly report it as a microbenchmark, not agent-driven).
@@ -169,6 +198,13 @@ async def run_scenario(scenario_path, out_path=None, eval_mode="parallel"):
     for msg in turns_script:
         await _drive_turn(graph, cfg, {"messages": [("user", msg)]},
                           writer, cb, turn_box, candidate_chars=len(msg), n_total=n_total)
+
+    # Snapshot vLLM /metrics after the run — delta vs "before" shows what
+    # the benchmark consumed: tokens generated, TTFT increase, cache hit rate.
+    metrics_after = _fetch_vllm_metrics()
+    if metrics_after:
+        writer.vllm_metrics("after", metrics_after)
+        print("[runner] vLLM /metrics snapshot: after")
 
     writer.close()
     print(f"[runner] done: {out_path}  ({turn_box['i']} turns, "

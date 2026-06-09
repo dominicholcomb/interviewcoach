@@ -27,8 +27,8 @@ import matplotlib.pyplot as plt
 
 
 def load_run(path) -> dict:
-    """Parse one JSONL trace into {meta, turns, llm_calls, tool_calls, swarms}."""
-    meta, turns, llm, tools, swarms = {}, [], [], [], []
+    """Parse one JSONL trace into {meta, turns, llm_calls, tool_calls, swarms, vllm_metrics}."""
+    meta, turns, llm, tools, swarms, vllm_metrics = {}, [], [], [], [], []
     for line in Path(path).read_text().splitlines():
         line = line.strip()
         if not line:
@@ -45,9 +45,12 @@ def load_run(path) -> dict:
             tools.append(r)
         elif t == "swarm":
             swarms.append(r)
+        elif t == "vllm_metrics":
+            vllm_metrics.append(r)
     turns.sort(key=lambda x: x.get("turn_index", 0))
     return {"path": str(path), "meta": meta, "turns": turns,
-            "llm_calls": llm, "tool_calls": tools, "swarms": swarms}
+            "llm_calls": llm, "tool_calls": tools, "swarms": swarms,
+            "vllm_metrics": vllm_metrics}
 
 
 def summarize(run: dict) -> dict:
@@ -91,6 +94,43 @@ def summarize(run: dict) -> dict:
         "total_prompt_tokens": sum(t.get("prompt_tokens", 0) for t in turns),
         "total_completion_tokens": sum(t.get("completion_tokens", 0) for t in turns),
         "tokens_available": any(t.get("prompt_tokens") for t in turns),
+        "vllm": _summarize_vllm_metrics(run.get("vllm_metrics", [])),
+    }
+
+
+def _summarize_vllm_metrics(records: list) -> dict:
+    """Compute before→after deltas for key vLLM metrics.
+
+    The delta shows what the benchmark run consumed on the server:
+    tokens generated, TTFT increase, etc. Returns {} if no records present.
+    """
+    before = next((r["parsed"] for r in records if r.get("when") == "before"), {})
+    after  = next((r["parsed"] for r in records if r.get("when") == "after"),  {})
+    if not before and not after:
+        return {}
+
+    def delta(key):
+        a, b = after.get(key), before.get(key)
+        if a is None or b is None:
+            return after.get(key)  # absolute if no before
+        return round(a - b, 4)
+
+    def safe_div(a, b):
+        return round(a / b, 4) if b else None
+
+    gen_tok = delta("vllm:generation_tokens_total")
+    ttft_sum = delta("vllm:time_to_first_token_seconds_sum")
+    ttft_cnt = delta("vllm:time_to_first_token_seconds_count")
+    e2e_sum  = delta("vllm:e2e_request_latency_seconds_sum")
+    e2e_cnt  = delta("vllm:e2e_request_latency_seconds_count")
+
+    return {
+        "generation_tokens": gen_tok,
+        "prompt_tokens": delta("vllm:prompt_tokens_total"),
+        "mean_ttft_s": safe_div(ttft_sum, ttft_cnt),
+        "mean_e2e_s": safe_div(e2e_sum, e2e_cnt),
+        "prefix_cache_hit_rate": after.get("vllm:prefix_cache_hit_rate"),
+        "gpu_cache_usage_perc": after.get("vllm:gpu_cache_usage_perc"),
     }
 
 
@@ -233,16 +273,21 @@ def main():
 
     runs = [load_run(p) for p in paths]
     print(f"[analysis] loaded {len(runs)} run(s)\n")
-    print(f"{'modality':<16}{'provider':<9}{'turns':<6}{'e2e(s)':<9}"
-          f"{'orch%':<7}{'retr%':<7}{'prefill%':<10}{'swarmX':<8}")
+    print(f"{'modality':<16}{'provider':<9}{'eval_mode':<11}{'turns':<6}{'e2e(s)':<9}"
+          f"{'orch%':<7}{'retr%':<7}{'prefill%':<10}{'swarmX':<8}"
+          f"{'cache_hit':<10}{'mean_ttft':<10}")
     for r in runs:
         s = summarize(r)
+        v = s.get("vllm") or {}
         def f(v, suf=""):
             return ("-" if v is None else f"{v}{suf}")
-        print(f"{str(s['modality']):<16}{str(s['provider']):<9}{s['n_turns']:<6}"
+        print(f"{str(s['modality']):<16}{str(s['provider']):<9}"
+              f"{str(s.get('eval_mode') or '-'):<11}{s['n_turns']:<6}"
               f"{s['e2e_total_s']:<9}{f(s['orchestrator_share']):<7}"
               f"{f(s['retrieval_share']):<7}{f(s['prefill_share']):<10}"
-              f"{f(s['mean_swarm_speedup']):<8}")
+              f"{f(s['mean_swarm_speedup']):<8}"
+              f"{f(v.get('prefix_cache_hit_rate')):<10}"
+              f"{f(v.get('mean_ttft_s')):<10}")
     print()
 
     fig_latency_breakdown(runs, args.outdir)
